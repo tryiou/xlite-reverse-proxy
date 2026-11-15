@@ -81,13 +81,6 @@ type JsonElement struct {
 	Plugins        map[string]string `json:"plugins"`
 }
 
-// JsonResponse represents the top-level JSON response structure from xrshowconfigs.
-type JsonResponse struct {
-	Result string  `json:"result"`
-	Error  *string `json:"error"`
-	Id     int     `json:"id"`
-}
-
 // LockManager provides granular locking for different parts of the application
 type LockManager struct {
 	servers   sync.RWMutex // Protects servers.Slice and server data

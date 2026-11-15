@@ -103,7 +103,6 @@ func createDefaultConfig(configFile string) (*Config, error) {
 			"getblockhash",
 			"heights",
 			"fees",
-			"getbalance",
 			"gethistory",
 			"ping",
 		},

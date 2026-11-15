@@ -315,8 +315,9 @@ const (
 
 // Constants for EXR (Exchange Router) functionality
 const (
-	// EXRPathPrefix is the EXR path prefix
-	EXRPathPrefix = "/xrs/"
+	// DiscoveryPath is the service-node discovery route; BLOCK is the ticker
+	// every node answers.
+	DiscoveryPath = "/xr/BLOCK/xrshowconfigs"
 
 	// AdapterPluginName is the plugin a current service node advertises. It is
 	// the single service that fronts the ElectrumX index; the legacy 13-method

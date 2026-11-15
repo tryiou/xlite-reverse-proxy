@@ -144,9 +144,9 @@ The following parameters can be defined in the configuration file:
   ```
 
   With `-dynlist=true` the list is discovered instead: the proxy reads
-  `xrshowconfigs` from each `dynlist_servers_providers` entry and classifies
-  every node by the plugins it advertises — `adapter` for a current node, the
-  13 legacy names for a legacy one.
+  `/xr/BLOCK/xrshowconfigs` from each `dynlist_servers_providers` entry and
+  classifies every node by the plugins it advertises — `adapter` for a current
+  node, the 13 legacy names for a legacy one.
 
 ### `accepted_paths` (Accepted API Paths)
 
@@ -182,7 +182,6 @@ The following parameters can be defined in the configuration file:
     - getblockhash
     - heights
     - fees
-    - getbalance
     - gethistory
     - ping
   ```

@@ -129,11 +129,11 @@ func findMissingPlugins(requiredPlugins, availablePlugins []string) []string {
 	return missing
 }
 
-// fetchAndFilterRemoteServers fetches a list of servers from an xrshowconfigs endpoint,
+// fetchAndFilterRemoteServers fetches a list of servers from a discovery endpoint,
 // filters them based on required plugins, and returns a list of valid server configurations.
 // The providerURL itself is also included as a valid server.
 func fetchAndFilterRemoteServers(providerURL string) ([]ServerConfig, error) {
-	fullURL := providerURL + "/xrs/xrshowconfigs"
+	fullURL := providerURL + DiscoveryPath
 	logPrefixed(LogPrefixServerUpdate, " Fetching remote server list from: %s", fullURL)
 
 	rawContent, err := fetchURLContent(fullURL)
@@ -141,21 +141,14 @@ func fetchAndFilterRemoteServers(providerURL string) ([]ServerConfig, error) {
 		return nil, fmt.Errorf("could not fetch server list from %s: %w", fullURL, err)
 	}
 
-	var response JsonResponse
-	if err := json.Unmarshal(rawContent, &response); err != nil {
-		logPrefixed(LogPrefixServerUpdate, " Error unmarshalling initial JSON response: %v", err)
-		return nil, fmt.Errorf("failed to unmarshal initial response: %w", err)
-	}
-
-	if response.Error != nil && *response.Error != JSONNullString {
-		return nil, fmt.Errorf("remote provider returned an error: %s", *response.Error)
-	}
-
-	// The 'result' field is a JSON string that needs to be unmarshalled separately.
 	var remoteServers []JsonElement
-	if err := json.Unmarshal([]byte(response.Result), &remoteServers); err != nil {
-		logPrefixed(LogPrefixServerUpdate, " Error unmarshalling nested result JSON: %v", err)
-		return nil, fmt.Errorf("failed to unmarshal nested server list: %w", err)
+	if err := json.Unmarshal(rawContent, &remoteServers); err != nil {
+		var failure ErrorResponse
+		if json.Unmarshal(rawContent, &failure) == nil && failure.Error != "" {
+			return nil, fmt.Errorf("remote provider returned an error: %s", failure.Error)
+		}
+		logPrefixed(LogPrefixServerUpdate, " Error unmarshalling server list: %v", err)
+		return nil, fmt.Errorf("failed to unmarshal server list: %w", err)
 	}
 
 	var validServerConfigs []ServerConfig
