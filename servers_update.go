@@ -91,6 +91,28 @@ func allPluginsPresent(requiredPlugins, availablePlugins []string) bool {
 	return true
 }
 
+// containsPlugin reports whether the advertised plugin list carries the name.
+func containsPlugin(availablePlugins []string, name string) bool {
+	for _, plugin := range availablePlugins {
+		if strings.TrimSpace(plugin) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// parseCoinList reads the wallets= line of a discovery config into a coin list.
+func parseCoinList(wallets string) []string {
+	coins := []string{}
+	for _, coin := range strings.Split(wallets, ",") {
+		trimmed := strings.TrimSpace(coin)
+		if trimmed != "" {
+			coins = append(coins, trimmed)
+		}
+	}
+	return coins
+}
+
 // findMissingPlugins identifies which of the required plugins are not in the available list.
 func findMissingPlugins(requiredPlugins, availablePlugins []string) []string {
 	availableSet := make(map[string]struct{}, len(availablePlugins))
@@ -157,8 +179,17 @@ func fetchAndFilterRemoteServers(providerURL string) ([]ServerConfig, error) {
 		availablePlugins := strings.Split(mainSection["plugins"], ",")
 		host := "http://" + mainSection["host"] + ":" + mainSection["port"]
 
-		if allPluginsPresent(requiredPlugins, availablePlugins) {
-			logPrefixed(LogPrefixServerUpdate, " Server %d: READY FOR XLITE. Host=%s, NodePubKey=%s", serverID, host, serverInfo.NodePubKey)
+		// A current service node advertises the single `adapter` plugin and
+		// serves the /xr + /xrs surfaces; the legacy 13-method plugin list is
+		// gone. A legacy node still advertises those names. Accept either, and
+		// record which shape the proxy must speak to it.
+		if containsPlugin(availablePlugins, AdapterPluginName) {
+			coins := parseCoinList(mainSection["wallets"])
+			logPrefixed(LogPrefixServerUpdate, " Server %d: READY FOR XLITE (adapter). Host=%s, Coins=%v, NodePubKey=%s", serverID, host, coins, serverInfo.NodePubKey)
+			validServerConfigs = append(validServerConfigs, ServerConfig{URL: host, Adapter: true, Coins: coins})
+			readyCount++
+		} else if allPluginsPresent(requiredPlugins, availablePlugins) {
+			logPrefixed(LogPrefixServerUpdate, " Server %d: READY FOR XLITE (exr). Host=%s, NodePubKey=%s", serverID, host, serverInfo.NodePubKey)
 			validServerConfigs = append(validServerConfigs, ServerConfig{URL: host, EXR: true})
 			readyCount++
 		} else {
@@ -190,20 +221,28 @@ func UpdateServersFromJSON(servers *Servers) {
 		if server, ok := servers.GetServerByURL(serverCfg.URL); ok {
 			// Server exists, update its properties if necessary.
 			// Note: GetServerByURL now returns a pointer, so changes are reflected.
-			if server.exr != serverCfg.EXR {
-				locks.servers.Lock()
-				logPrefixed(LogPrefixServerUpdate, " Updating server[%d]: URL=%s, EXR=%v -> %v", server.id, serverCfg.URL, server.exr, serverCfg.EXR)
+			locks.servers.Lock()
+			if server.exr != serverCfg.EXR || server.adapter != serverCfg.Adapter {
+				logPrefixed(LogPrefixServerUpdate, " Updating server[%d]: URL=%s, EXR=%v -> %v, Adapter=%v -> %v",
+					server.id, serverCfg.URL, server.exr, serverCfg.EXR, server.adapter, serverCfg.Adapter)
 				server.exr = serverCfg.EXR
-				locks.servers.Unlock()
+				server.adapter = serverCfg.Adapter
 			}
+			// The advertised coin list is refreshed on every sync: a node that
+			// starts or stops serving a coin must be re-read, not remembered.
+			server.coins = serverCfg.Coins
+			locks.servers.Unlock()
 		} else {
 			// Server is new, add it to the list.
 			newServer := &Server{
-				url: serverCfg.URL,
-				exr: serverCfg.EXR,
+				url:     serverCfg.URL,
+				exr:     serverCfg.EXR,
+				adapter: serverCfg.Adapter,
+				coins:   serverCfg.Coins,
 			}
 			id := servers.AddServer(newServer)
-			logPrefixed(LogPrefixServerUpdate, " Adding new server[%d]: URL=%s, EXR=%v", id, serverCfg.URL, serverCfg.EXR)
+			logPrefixed(LogPrefixServerUpdate, " Adding new server[%d]: URL=%s, EXR=%v, Adapter=%v, Coins=%v",
+				id, serverCfg.URL, serverCfg.EXR, serverCfg.Adapter, serverCfg.Coins)
 		}
 	}
 

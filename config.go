@@ -9,9 +9,20 @@ import (
 )
 
 // ServerConfig defines the structure for a single server in the config.
+//
+// A backend speaks one of two shapes. EXR is the legacy service node: the
+// proxy posts the caller's params to /xrs/<method>. Adapter is the current
+// service node: the proxy reads the ElectrumX index over /xrs/adapter and the
+// chain over /xr/<TICKER>/xrget*, then renders the legacy 13-method surface the
+// released xlite-daemon expects. The two are mutually exclusive.
 type ServerConfig struct {
-	URL string `yaml:"url"`
-	EXR bool   `yaml:"exr"`
+	URL     string `yaml:"url"`
+	EXR     bool   `yaml:"exr"`
+	Adapter bool   `yaml:"adapter"`
+	// Coins is the coin list the backend advertises. A current service node
+	// names its wallets in the discovery config, and the proxy needs that list
+	// before it can ask the ticker-scoped index bridge for anything.
+	Coins []string `yaml:"coins,omitempty"`
 }
 
 // Config holds all configuration for the application.

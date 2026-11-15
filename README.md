@@ -128,16 +128,25 @@ The following parameters can be defined in the configuration file:
 - **Purpose**: Defines a static list of backend servers to use as remote endpoints. This is the default behavior if dynamic listing is not enabled.
 - **Format**: List of maps with keys:
   - `url`: (string) The base URL of the server (e.g., `http://127.0.0.1:42114`).
-  - `exr`: (bool) Set to `true` if the server is an EXR service node (requiring `/xrs/method` path transformation), `false` otherwise (for direct 'plugin-adapter' endpoints).
+  - `exr`: (bool) Set to `true` if the server is a legacy EXR service node, which answers the 13 legacy method names on `/xrs/<method>`.
+  - `adapter`: (bool) Set to `true` if the server is a current service node, which serves the ElectrumX index on `/xrs/adapter` and the chain on `/xr/<TICKER>/xrget*`. The proxy translates the legacy vocabulary onto those two surfaces, so the released `xlite-daemon` keeps working unchanged.
+  - `coins`: (list of strings) The coins the backend advertises. A current service node names them in its discovery config; the proxy needs the list because the index bridge is ticker-scoped. Ignored for `exr` backends.
+  - `exr` and `adapter` are mutually exclusive on one entry.
 - **Example**:
 
   ```yaml
   servers_map:
     - url: http://exrproxy1.airdns.org:42114
       exr: true
-    - url: http://127.0.0.1:5000/
-      exr: false
+    - url: http://snodetest02.airdns.org:55744
+      adapter: true
+      coins: [BLOCK, SYS, DGB, DOGE, RVN, UNO, PKOIN]
   ```
+
+  With `-dynlist=true` the list is discovered instead: the proxy reads
+  `xrshowconfigs` from each `dynlist_servers_providers` entry and classifies
+  every node by the plugins it advertises — `adapter` for a current node, the
+  13 legacy names for a legacy one.
 
 ### `accepted_paths` (Accepted API Paths)
 

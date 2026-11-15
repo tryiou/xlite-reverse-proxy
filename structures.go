@@ -19,7 +19,9 @@ type Server struct {
 	id                  int
 	url                 string
 	exr                 bool
-	ping                int64 // Change to int64 for atomic operations
+	adapter             bool
+	coins               []string // coins the backend advertises (adapter nodes)
+	ping                int64    // Change to int64 for atomic operations
 	getfees             *fastjson.Value
 	getheights          *fastjson.Value
 	coinsMap            map[string]Coin

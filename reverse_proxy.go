@@ -213,6 +213,23 @@ func reverseProxyHandler(servers *Servers) http.HandlerFunc {
 			}
 			requestData.Coin = coin
 
+			// A current service node speaks neither the legacy method names nor
+			// the legacy wire shapes, so the answer is built here from the
+			// /xr and /xrs surfaces rather than relayed.
+			if server, ok := anyAdapterServer(servers, coin); ok {
+				response, err := serveAdapterRequest(server, &requestData)
+				if err != nil {
+					logRelayError(relayTag(requestData.Ip, coin, requestData.Method), "adapter translation", server.id, err)
+					writeServerErrorResponseQuiet(rw, "serveAdapterRequest", err)
+					return
+				}
+				if err := writeResponseChecked(rw, response); err != nil {
+					return
+				}
+				logRequest(*server, &requestData, req.URL, startTimer)
+				return
+			}
+
 			server, err := retryWithRandomValidServer(rw, req, servers, coin, &requestData, RetryAttemptsDefault)
 			if err != nil {
 				writeServerErrorResponseQuiet(rw, "retryWithRandomValidServer", err)
@@ -502,6 +519,30 @@ func handleOriginServerResponse(req *http.Request, server *Server) (*fastjson.Va
 	return orgResponse, nil
 }
 
+// anyAdapterServer returns the adapter backend that serves the coin, when one
+// is configured. A current service node answers the legacy vocabulary through
+// translation, so the request never reaches the legacy relay path.
+func anyAdapterServer(servers *Servers, coin string) (*Server, bool) {
+	locks.servers.RLock()
+	defer locks.servers.RUnlock()
+
+	for _, server := range servers.Slice {
+		if !server.adapter {
+			continue
+		}
+		for _, served := range server.coins {
+			if served == coin {
+				return server, true
+			}
+		}
+		if _, ok := server.coinsMap[coin]; ok {
+			return server, true
+		}
+	}
+	return nil, false
+}
+
+// extractCoin extracts the coin parameter from the request.
 func extractCoin(requestData RequestData) (string, error) {
 	if len(requestData.Params) == 0 {
 		return "", errors.New(ErrorMessageMissingCoinParam)

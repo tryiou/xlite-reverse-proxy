@@ -4,6 +4,8 @@
 
 `xlite-reverse-proxy` is a Go 1.24 reverse proxy daemon that relays requests from `xlite-daemon` to backend service node servers. It performs health checks, consensus validation, and dynamic/static server list management.
 
+It fronts two backend shapes. A **legacy** service node answers the 13 legacy method names on `/xrs/<method>`, and the proxy relays to it unchanged. A **current** service node serves the ElectrumX index on `/xrs/adapter` and the chain on `/xr/<TICKER>/xrget*`; the proxy translates the legacy vocabulary onto those surfaces so the released `xlite-daemon` keeps working. The two are selected per entry with `exr: true` or `adapter: true`.
+
 Single `package main` flat layout — all `.go` files live in the repository root. No sub-packages.
 
 ## Build / Test / Lint Commands

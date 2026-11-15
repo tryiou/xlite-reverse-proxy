@@ -171,6 +171,10 @@ func (v *Validator) ValidateConfig(cfg *Config) {
 		if err := validateURLFormat(server.URL); err != nil {
 			v.AddError(fmt.Sprintf("Server[%d].URL", i), err.Error(), server.URL)
 		}
+		if server.EXR && server.Adapter {
+			v.AddError(fmt.Sprintf("Server[%d]", i),
+				"exr and adapter are mutually exclusive", server.URL)
+		}
 	}
 
 	// Validate dynamic server providers

@@ -47,7 +47,16 @@ func (s *Server) getPing() int {
 	return int(atomic.LoadInt64(&s.ping))
 }
 
+// server_GetPing probes a backend and records whether it answered.
+//
+// A legacy node answers the ping method on /xrs; a current node has no such
+// route and is probed through the index bridge instead, where server.ping is
+// the ElectrumX handshake's own liveness call.
 func (s *Server) server_GetPing() error {
+	if s.adapter {
+		return s.pingAdapter()
+	}
+
 	payloadMethod := "ping"
 	payloadParams := []interface{}{}
 
@@ -80,7 +89,239 @@ func (s *Server) server_GetPing() error {
 	return nil
 }
 
+// pingAdapter probes a current service node through the index bridge. The
+// bridge has no all-coin route, so the probe names one coin the node serves;
+// the answer proves the node and its index are reachable.
+func (s *Server) pingAdapter() error {
+	ticker := s.sampleCoin()
+	if ticker == "" {
+		s.setDefaultResponses()
+		return NewServerError(s.id, "ping", fmt.Errorf("no coin to probe"))
+	}
+	request := adapterRequest{JSONRPC: "2.0", ID: 1, Method: "server.ping", Params: []interface{}{}}
+	body, err := adapterBatchBody(ticker, []adapterRequest{request})
+	if err != nil {
+		s.setDefaultResponses()
+		return NewServerError(s.id, "ping", err)
+	}
+	response, err := postBody(s, AdapterBridgePath, body)
+	if err != nil {
+		s.setDefaultResponses()
+		return NewServerError(s.id, "ping", err)
+	}
+	results, err := adapterResults(response)
+	if err != nil {
+		s.setDefaultResponses()
+		return NewServerError(s.id, "ping", err)
+	}
+	if _, ok := results[1]; !ok {
+		s.setPing(PingFailureValue)
+		s.setDefaultResponses()
+		return NewServerError(s.id, "ping", fmt.Errorf("index did not answer"))
+	}
+	s.setPing(PingSuccessValue)
+	return nil
+}
+
+// sampleCoin returns one coin the node is known to serve, in a stable order so
+// the probe does not wander between coins.
+func (s *Server) sampleCoin() string {
+	coins := s.sortedCoins()
+	if len(coins) == 0 {
+		return ""
+	}
+	return coins[0]
+}
+
+// getBlockHashAdapter reads one coin's block hash from the chain surface. The
+// route answers the bare hex string, which the consensus code reads directly.
+func (s *Server) getBlockHashAdapter(coin string, height int) (string, error) {
+	if height == InvalidHeightValue {
+		logServerError(s.id, "getblockhash failed", fmt.Errorf("invalid height %d", height))
+		return "", nil
+	}
+	result, failure, err := chainCallResult(s, coin, "xrgetblockhash", height)
+	if err != nil {
+		logServerError(s.id, "getblockhash failed", err)
+		return "", NewServerError(s.id, "getblockhash", fmt.Errorf("coin %s height %d: %w", coin, height, err))
+	}
+	if failure != nil {
+		return "", NewServerError(s.id, "getblockhash", fmt.Errorf("coin %s height %d: %s", coin, height, errorMessageOf(failure.Get(JSONFieldError))))
+	}
+	if result.Type() != fastjson.TypeString {
+		return "", NewServerError(s.id, "getblockhash", fmt.Errorf("coin %s height %d: invalid result type", coin, height))
+	}
+	return string(result.GetStringBytes()), nil
+}
+
+// getBlockAdapter reads one block from the chain surface and returns its
+// result object, the shape the consensus code reads.
+func (s *Server) getBlockAdapter(coin string, blockHash string) (*fastjson.Value, error) {
+	result, failure, err := chainCallResult(s, coin, "xrgetblock", blockHash, 1)
+	if err != nil {
+		logServerError(s.id, "getblock failed", err)
+		return nil, NewServerError(s.id, "getblock", fmt.Errorf("coin %s: %w", coin, err))
+	}
+	if failure != nil {
+		return nil, NewServerError(s.id, "getblock", fmt.Errorf("coin %s: %s", coin, errorMessageOf(failure.Get(JSONFieldError))))
+	}
+	if result.Type() != fastjson.TypeObject {
+		return nil, NewServerError(s.id, "getblock", fmt.Errorf("coin %s: invalid result type", coin))
+	}
+	return result, nil
+}
+
+// getHeightsAdapter reads every coin's index tip from a current service node.
+//
+// The bridge is ticker-scoped, so one call cannot span coins and the tip is
+// read one coin per call. The reply is assembled into the same
+// {"result":{COIN:height}} shape a legacy node answers with, so the consensus
+// and health machinery above needs no adapter-specific branch.
+func (s *Server) getHeightsAdapter() (*fastjson.Value, error) {
+	coins := s.sortedCoins()
+	if len(coins) == 0 {
+		return getDefaultJSONResponse(), nil
+	}
+
+	arena := &fastjson.Arena{}
+	result := arena.NewObject()
+	answered := 0
+	var lastErr error
+	for _, coin := range coins {
+		height, err := s.adapterHeight(coin)
+		if err != nil {
+			lastErr = err
+			result.Set(coin, arena.NewNull())
+			continue
+		}
+		result.Set(coin, arena.NewNumberInt(height))
+		answered++
+	}
+	if answered == 0 {
+		return getDefaultJSONResponse(), fmt.Errorf("server[%d] %s: %w", s.id, ErrorMessageGetHeightsFailed, lastErr)
+	}
+
+	object := arena.NewObject()
+	object.Set(JSONFieldResult, result)
+	object.Set(JSONFieldError, arena.NewNull())
+	return object, nil
+}
+
+// getFeesAdapter reads every coin's relay fee from a current service node.
+// Like the tip, the fee is per coin on the bridge.
+func (s *Server) getFeesAdapter() (*fastjson.Value, error) {
+	coins := s.sortedCoins()
+	if len(coins) == 0 {
+		return getDefaultJSONResponse(), nil
+	}
+
+	arena := &fastjson.Arena{}
+	result := arena.NewObject()
+	answered := 0
+	var lastErr error
+	for _, coin := range coins {
+		fee, err := s.adapterFee(coin)
+		if err != nil {
+			lastErr = err
+			result.Set(coin, arena.NewNull())
+			continue
+		}
+		result.Set(coin, arena.NewNumberFloat64(fee))
+		answered++
+	}
+	if answered == 0 {
+		return getDefaultJSONResponse(), fmt.Errorf("server[%d] %s: %w", s.id, ErrorMessageGetFeesFailed, lastErr)
+	}
+
+	object := arena.NewObject()
+	object.Set(JSONFieldResult, result)
+	object.Set(JSONFieldError, arena.NewNull())
+	return object, nil
+}
+
+// adapterHeight reads one coin's index tip. The bridge answers the header the
+// index subscribes to, whose height is the tip the index has processed.
+func (s *Server) adapterHeight(coin string) (int, error) {
+	request := adapterRequest{JSONRPC: "2.0", ID: 1, Method: "blockchain.headers.subscribe", Params: []interface{}{}}
+	body, err := adapterBatchBody(coin, []adapterRequest{request})
+	if err != nil {
+		return 0, err
+	}
+	response, err := postBody(s, AdapterBridgePath, body)
+	if err != nil {
+		return 0, err
+	}
+	results, err := adapterResults(response)
+	if err != nil {
+		return 0, err
+	}
+	header, ok := results[1]
+	if !ok || header.Type() != fastjson.TypeObject {
+		return 0, fmt.Errorf("no header for %s", coin)
+	}
+	height := intField(header, "height")
+	if height <= 0 {
+		return 0, fmt.Errorf("no height for %s", coin)
+	}
+	return height, nil
+}
+
+// adapterFee reads one coin's relay fee, in whole coins.
+func (s *Server) adapterFee(coin string) (float64, error) {
+	request := adapterRequest{JSONRPC: "2.0", ID: 1, Method: "blockchain.relayfee", Params: []interface{}{}}
+	body, err := adapterBatchBody(coin, []adapterRequest{request})
+	if err != nil {
+		return 0, err
+	}
+	response, err := postBody(s, AdapterBridgePath, body)
+	if err != nil {
+		return 0, err
+	}
+	results, err := adapterResults(response)
+	if err != nil {
+		return 0, err
+	}
+	fee, ok := results[1]
+	if !ok {
+		return 0, fmt.Errorf("no fee for %s", coin)
+	}
+	value, err := fee.Float64()
+	if err != nil {
+		return 0, fmt.Errorf("fee for %s is not a number", coin)
+	}
+	return value, nil
+}
+
+// sortedCoins returns the coins this node serves, in a stable order.
+//
+// A current service node's coin list comes from its discovery config, because
+// the index bridge is ticker-scoped and the proxy cannot ask it which coins
+// exist. The consensus map is the fallback for a node whose list was not
+// advertised.
+func (s *Server) sortedCoins() []string {
+	coins := make([]string, 0, len(s.coins))
+	seen := make(map[string]bool, len(s.coins))
+	for _, coin := range s.coins {
+		if coin == "" || seen[coin] {
+			continue
+		}
+		seen[coin] = true
+		coins = append(coins, coin)
+	}
+	if len(coins) == 0 {
+		for coin := range s.coinsMap {
+			coins = append(coins, coin)
+		}
+	}
+	sort.Strings(coins)
+	return coins
+}
+
 func (s *Server) server_GetBlock(coin string, blockHash string) (*fastjson.Value, error) {
+	if s.adapter {
+		return s.getBlockAdapter(coin, blockHash)
+	}
+
 	payloadMethod := "getblock"
 	payloadParams := []interface{}{coin, blockHash, "true"}
 
@@ -113,6 +354,10 @@ func (s *Server) server_GetBlock(coin string, blockHash string) (*fastjson.Value
 }
 
 func (s *Server) server_GetBlockHash(coin string, height int) (string, error) {
+	if s.adapter {
+		return s.getBlockHashAdapter(coin, height)
+	}
+
 	payloadMethod := "getblockhash"
 	payloadParams := []interface{}{coin, height}
 
@@ -170,6 +415,10 @@ func (s *Server) server_GetFees() error {
 }
 
 func (s *Server) server_GetFees_Concurrent() (*fastjson.Value, error) {
+	if s.adapter {
+		return s.getFeesAdapter()
+	}
+
 	payloadMethod := "fees"
 	payloadParams := []interface{}{}
 	response, err := s.makeHTTPRequest(http.MethodPost, payloadMethod, payloadParams)
@@ -184,6 +433,18 @@ func (s *Server) server_GetFees_Concurrent() (*fastjson.Value, error) {
 }
 
 func (s *Server) server_GetHeights() error {
+	if s.adapter {
+		heights, err := s.getHeightsAdapter()
+		if err != nil {
+			s.getheights = getDefaultJSONResponse()
+			logServerError(s.id, "getheights failed", err)
+			return NewServerError(s.id, "getheights", err)
+		}
+		s.getheights = heights
+		s.sortGetHeightsKeys()
+		return nil
+	}
+
 	payloadMethod := "heights"
 	payloadParams := []interface{}{}
 	response, err := s.makeHTTPRequest(http.MethodPost, payloadMethod, payloadParams)
@@ -204,6 +465,10 @@ func (s *Server) server_GetHeights() error {
 }
 
 func (s *Server) server_GetHeights_Concurrent() (*fastjson.Value, error) {
+	if s.adapter {
+		return s.getHeightsAdapter()
+	}
+
 	payloadMethod := "heights"
 	payloadParams := []interface{}{}
 	response, err := s.makeHTTPRequest(http.MethodPost, payloadMethod, payloadParams)

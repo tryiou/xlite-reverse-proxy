@@ -317,6 +317,21 @@ const (
 const (
 	// EXRPathPrefix is the EXR path prefix
 	EXRPathPrefix = "/xrs/"
+
+	// AdapterPluginName is the plugin a current service node advertises. It is
+	// the single service that fronts the ElectrumX index; the legacy 13-method
+	// plugin list is gone.
+	AdapterPluginName = "adapter"
+
+	// AdapterBridgePath is the index bridge on a current service node. The body
+	// is [TICKER, <electrumx request or batch>] and the answer is the index's
+	// own JSON-RPC response(s).
+	AdapterBridgePath = "/xrs/adapter"
+
+	// ChainPathPrefix is the chain surface on a current service node. A call is
+	// POST {prefix}{TICKER}/xrget<method> with a bare JSON array of arguments,
+	// and the answer is the bare result.
+	ChainPathPrefix = "/xr/"
 )
 
 // Constants for JSON field names
