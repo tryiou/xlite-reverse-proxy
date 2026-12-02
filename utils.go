@@ -12,6 +12,13 @@ import (
 	"github.com/valyala/fastjson"
 )
 
+// closeQuietly closes c and deliberately ignores the error. It is used for
+// deferred cleanup and read-only streams where a close failure cannot change
+// the caller's result.
+func closeQuietly(c io.Closer) {
+	_ = c.Close()
+}
+
 func getDefaultJSONResponse() *fastjson.Value {
 	return fastjson.MustParse(JSONResponseDefault)
 }
@@ -55,14 +62,14 @@ func decompressGzip(input io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer closeQuietly(reader)
 
 	return io.ReadAll(reader)
 }
 
 func decompressDeflate(input io.Reader) ([]byte, error) {
 	reader := flate.NewReader(input)
-	defer reader.Close()
+	defer closeQuietly(reader)
 
 	return io.ReadAll(reader)
 }

@@ -152,7 +152,7 @@ func TestServersUpdateGlobalFees_10servers(t *testing.T) {
 	servers := &Servers{Slice: make([]*Server, 10)}
 	for i := 0; i < 10; i++ {
 		btcFee := 0.00001
-		ltcFee := 0.00002
+		var ltcFee float64
 		if i >= 7 { // 7 servers agree, 3 disagree
 			btcFee = 0.00002
 		}
@@ -306,7 +306,7 @@ func TestServersUpdateGlobalHeights_10servers(t *testing.T) {
 	servers := &Servers{Slice: make([]*Server, 10)}
 	for i := 0; i < 10; i++ {
 		btcHeight := 800000
-		ltcHeight := 2000000
+		var ltcHeight int
 		if i >= 7 { // 3 servers have different BTC height
 			btcHeight = 800005
 		}

@@ -489,10 +489,10 @@ func postBody(server *Server, path string, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("call %s: %w", path, err)
 	}
-	defer response.Body.Close()
+	defer closeQuietly(response.Body)
 
 	if response.StatusCode != HTTPStatusOK {
-		return nil, fmt.Errorf("call %s: status %s", path, response.Status)
+		return nil, checkBackendResponse(response, server.id, "call "+path)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {

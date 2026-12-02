@@ -459,16 +459,51 @@ func (servers *Servers) GetRandomValidServerID(coin string, excludeServerID ...i
 		return -1, fmt.Errorf("%w: %s (all %d servers excluded)", ErrNoServerForCoin, coin, coinArrayLen)
 	}
 
+	// Consensus ids already exclude evicted servers. Also skip servers that
+	// are inside their health-check backoff window, closing the gap until the
+	// next consensus rebuild. Snapshot the pointers under the servers lock,
+	// release it, then read backoff fields under backoffLock — never hold
+	// both locks at once (evict acquires consensus -> servers -> backoffLock).
+	wanted := make(map[int]struct{}, len(validIDs))
+	for _, idVal := range validIDs {
+		wanted[idVal.GetInt()] = struct{}{}
+	}
+	byID := make(map[int]*Server, len(wanted))
+	locks.servers.RLock()
+	for _, s := range servers.Slice {
+		if _, ok := wanted[s.id]; ok {
+			byID[s.id] = s
+		}
+	}
+	locks.servers.RUnlock()
+
+	healthy := make([]*fastjson.Value, 0, len(validIDs))
+	for _, idVal := range validIDs {
+		s, ok := byID[idVal.GetInt()]
+		if ok {
+			backoffLock.Lock()
+			inBackoff := !s.nextRetryAt.IsZero() && time.Now().Before(s.nextRetryAt)
+			backoffLock.Unlock()
+			if inBackoff {
+				continue
+			}
+		}
+		healthy = append(healthy, idVal)
+	}
+	if len(healthy) == 0 {
+		return -1, fmt.Errorf("%w: %s (all %d candidate servers unavailable)", ErrNoServerForCoin, coin, coinArrayLen)
+	}
+
 	// Create a private instance of rand.Rand with a custom seed
 	seed := time.Now().UnixNano()
 	source := rand.NewSource(seed)
 	rng := rand.New(source)
 
-	// Get a random index within the range of validIDs
-	randomIndex := rng.Intn(len(validIDs))
+	// Get a random index within the range of eligible IDs
+	randomIndex := rng.Intn(len(healthy))
 
 	// Pick the element at the random index
-	randomValidServerID := validIDs[randomIndex].GetInt()
+	randomValidServerID := healthy[randomIndex].GetInt()
 
 	return randomValidServerID, nil
 }

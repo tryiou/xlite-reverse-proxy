@@ -22,7 +22,7 @@ func fetchURLContent(url string) ([]byte, error) {
 		logPrefixed(LogPrefixServerUpdate, " Error fetching from URL %s: %v", url, err)
 		return nil, fmt.Errorf("failed to fetch from URL %s: %w", url, err)
 	}
-	defer resp.Body.Close()
+	defer closeQuietly(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("received non-200 status code %d from %s", resp.StatusCode, url)

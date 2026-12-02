@@ -10,7 +10,7 @@ func init() {
 }
 
 func main() {
-	defer logFile.Close()
+	defer closeQuietly(logFile)
 
 	// Start the canceled-count flusher so aggregated disconnect counts are
 	// reported even when no new disconnects arrive. Started from main rather

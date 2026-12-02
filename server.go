@@ -574,13 +574,8 @@ func (s *Server) makeHTTPRequestWithContext(ctx context.Context, httpMethod, pay
 		elapsed := time.Since(reqTimer)
 
 		// Provide specific error messages based on error type
-		if netErr, ok := err.(net.Error); ok {
-			if netErr.Timeout() {
-				return nil, NewServerError(s.id, "HTTP request", fmt.Errorf("timeout after %v: %w", elapsed, err))
-			}
-			if netErr.Temporary() {
-				return nil, NewServerError(s.id, "HTTP request", fmt.Errorf("temporary network error: %w", err))
-			}
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			return nil, NewServerError(s.id, "HTTP request", fmt.Errorf("timeout after %v: %w", elapsed, err))
 		}
 
 		// Handle connection-specific errors
@@ -593,7 +588,7 @@ func (s *Server) makeHTTPRequestWithContext(ctx context.Context, httpMethod, pay
 
 		return nil, NewServerError(s.id, "HTTP request", err)
 	}
-	defer res.Body.Close()
+	defer closeQuietly(res.Body)
 
 	// Check HTTP status code
 	if res.StatusCode != HTTPStatusOK {

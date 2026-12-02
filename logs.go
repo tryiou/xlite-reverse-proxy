@@ -50,7 +50,7 @@ func initLogger() {
 }
 
 func rotateLogFile() error {
-	logFile.Close()
+	closeQuietly(logFile)
 
 	// Rename the current log file with a timestamp suffix
 	timestamp := time.Now().Format("20060102150405")
@@ -85,16 +85,16 @@ func compressLogFile(filePath string) error {
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	defer closeQuietly(source)
 
 	destination, err := os.Create(filePath + ".gz")
 	if err != nil {
 		return err
 	}
-	defer destination.Close()
+	defer closeQuietly(destination)
 
 	gw := gzip.NewWriter(destination)
-	defer gw.Close()
+	defer closeQuietly(gw)
 
 	_, err = io.Copy(gw, source)
 	if err != nil {

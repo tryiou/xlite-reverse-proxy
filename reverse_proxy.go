@@ -23,18 +23,6 @@ import (
 	"github.com/valyala/fastjson"
 )
 
-// Helper functions for standardized error responses
-func makeServiceUnavailableResponse() *fastjson.Value {
-	return fastjson.MustParse(JSONResponseServiceUnavailable)
-}
-
-func makeErrorResponse(message string, details ...string) *fastjson.Value {
-	if len(details) > 0 {
-		return fastjson.MustParse(fmt.Sprintf(JSONResponseServerErrorWithDetailsTemplate, message, details[0]))
-	}
-	return fastjson.MustParse(fmt.Sprintf(JSONResponseServerErrorTemplate, message))
-}
-
 // relayTag builds a consistent context tag stamped on every retry-sequence line.
 // All slots are rendered at fixed widths (empty coin becomes "-") so every tag is
 // exactly the same length and the closing bracket aligns across lines.
@@ -64,26 +52,6 @@ func serverTag(serverID int) string {
 // logRelayError logs a relay/retry failure carrying full client+server context.
 func logRelayError(tag, operation string, serverID int, err error) {
 	logPrefixed(LogPrefixRevProxy, " %s%s %s failed: %v", tag, serverTag(serverID), operation, err)
-}
-
-func writeErrorResponse(w http.ResponseWriter, status int, message string, details ...string) {
-	w.WriteHeader(status)
-	response := makeErrorResponse(message, details...)
-	_ = WriteJSONResponse(w, response)
-}
-
-func extractIPFromRequest(r *http.Request) string {
-	reqClientIP := r.Header.Get("X-Forwarded-For")
-	if reqClientIP != "" {
-		ips := strings.Split(reqClientIP, ",")
-		return strings.TrimSpace(ips[0])
-	}
-
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return "unknown"
-	}
-	return ip
 }
 
 // writeGenericErrorResponse writes a generic error response to the client while logging detailed error internally
@@ -213,26 +181,18 @@ func reverseProxyHandler(servers *Servers) http.HandlerFunc {
 			}
 			requestData.Coin = coin
 
-			// A current service node speaks neither the legacy method names nor
-			// the legacy wire shapes, so the answer is built here from the
-			// /xr and /xrs surfaces rather than relayed.
-			if server, ok := anyAdapterServer(servers, coin); ok {
-				response, err := serveAdapterRequest(server, &requestData)
-				if err != nil {
-					logRelayError(relayTag(requestData.Ip, coin, requestData.Method), "adapter translation", server.id, err)
-					writeServerErrorResponseQuiet(rw, "serveAdapterRequest", err)
-					return
-				}
-				if err := writeResponseChecked(rw, response); err != nil {
-					return
-				}
-				logRequest(*server, &requestData, req.URL, startTimer)
-				return
-			}
-
-			server, err := retryWithRandomValidServer(rw, req, servers, coin, &requestData, RetryAttemptsDefault)
+			server, err := relayWithRetry(rw, req, servers, relayOptions{
+				Coin:        coin,
+				RequestData: &requestData,
+				MaxRetries:  RetryAttemptsDefault,
+				Picker: func(exclude ...int) (int, error) {
+					return servers.GetRandomValidServerID(coin, exclude...)
+				},
+				Attempt: relayAttemptForServer,
+				Count:   func() int { return servers.GetServerCountForCoin(coin) },
+			})
 			if err != nil {
-				writeServerErrorResponseQuiet(rw, "retryWithRandomValidServer", err)
+				writeServerErrorResponseQuiet(rw, "relayWithRetry", err)
 				return
 			}
 
@@ -256,161 +216,6 @@ func reverseProxy(port int, servers *Servers) {
 		logPrefixed(LogPrefixError, " reverseProxy: %v", err)
 		os.Exit(1)
 	}
-}
-
-// retryWithRandomValidServer selects a random valid server, sends the request, and handles the response.
-func retryWithRandomValidServer(rw http.ResponseWriter, req *http.Request, servers *Servers, coin string, requestData *RequestData, maxRetries int) (*Server, error) {
-	if maxRetries <= 0 {
-		return nil, fmt.Errorf("invalid retry configuration: maxRetries must be positive, got %d", maxRetries)
-	}
-	var lastError error
-	var actualAttempts int
-	var permanentStop bool
-
-	// 429 backoff state: after a rate-limit response we retry the SAME server
-	// with exponential backoff.  Once the per-server retry budget is exhausted
-	// we fall through to the normal path (pick a different random server).
-	var rateLimitRetries int
-	var rateLimitServerID int
-	// When non-zero the next loop iteration reuses this server instead of
-	// picking a new random one.  Cleared on success, exhaustion, or other errors.
-	var reuseServerID int
-	// When non-zero the next random pick excludes this server ID, ensuring
-	// we try a genuinely different server after429 exhaustion. One-shot: cleared
-	// after the next GetRandomValidServerID call.
-	var excludeServerID int
-
-	for i := 0; i < maxRetries; i++ {
-		actualAttempts = i + 1
-
-		// --- Pick server: reuse the 429'd server or pick a random one ---
-		var randomValidServerID int
-		var err error
-		if reuseServerID > 0 {
-			randomValidServerID = reuseServerID
-			reuseServerID = 0   // consumed; will be re-set below if another 429
-			excludeServerID = 0 // clear exclusion since we're reusing
-		} else if excludeServerID > 0 {
-			randomValidServerID, err = servers.GetRandomValidServerID(coin, excludeServerID)
-			excludeServerID = 0 // one-shot exclusion consumed
-		} else {
-			randomValidServerID, err = servers.GetRandomValidServerID(coin)
-		}
-		if err != nil {
-			lastError = err
-			if errors.Is(err, ErrCoinNotFound) || errors.Is(err, ErrServerIDsArrayNotFound) || errors.Is(err, ErrNoServerForCoin) {
-				logCoinNoServer(coin, relayTag(requestData.Ip, coin, requestData.Method), err)
-				permanentStop = true
-				break
-			}
-			logRelayError(relayTag(requestData.Ip, coin, requestData.Method),
-				"getRandomValidServer", -1, fmt.Errorf("attempt %d/%d: %w", i+1, maxRetries, err))
-			continue
-		}
-
-		// Use read lock for getting server data
-		locks.servers.RLock()
-		server, exists := servers.GetServerByID(randomValidServerID)
-		locks.servers.RUnlock()
-
-		if !exists {
-			logRelayError(relayTag(requestData.Ip, coin, requestData.Method),
-				"GetServerByID", randomValidServerID, fmt.Errorf("attempt %d/%d: %w", i+1, maxRetries, fmt.Errorf(ErrorMessageServerIDNotFound, randomValidServerID)))
-			lastError = fmt.Errorf(ErrorMessageServerNotFound)
-			continue
-		}
-
-		err = updateRequestHeaders(req, &server, *requestData)
-		if err != nil {
-			logRelayError(relayTag(requestData.Ip, coin, requestData.Method),
-				"updateRequestHeaders", server.id, fmt.Errorf("attempt %d/%d: %w", i+1, maxRetries, err))
-			lastError = err
-			continue
-		}
-
-		resp, err := handleOriginServerResponse(req, &server)
-		if err != nil {
-			if strings.Contains(err.Error(), "context canceled") {
-				bumpCanceledCount()
-				return nil, err
-			}
-
-			lastError = err
-
-			// --- 429 Rate Limit: exponential backoff + retry same server ---
-			var rateLimitErr *RateLimitError
-			if errors.As(err, &rateLimitErr) {
-				// Use longer backoff for single-server coins to maximize recovery
-				// chance since there is no fallback server.
-				singleServer := servers.GetServerCountForCoin(coin) <= 1
-				baseDelay, maxDelay, maxRetries := Relay429BaseDelay, Relay429MaxDelay, Relay429MaxRetries
-				if singleServer {
-					baseDelay = Relay429SingleServerBaseDelay
-					maxDelay = Relay429SingleServerMaxDelay
-					maxRetries = Relay429SingleServerMaxRetries
-				}
-
-				if server.id == rateLimitServerID {
-					rateLimitRetries++
-				} else {
-					// New server hit 429 — reset the counter
-					rateLimitServerID = server.id
-					rateLimitRetries = 1
-				}
-
-				if rateLimitRetries <= maxRetries {
-					delay := computeRelay429Backoff(rateLimitRetries, rateLimitErr.RetryAfter, baseDelay, maxDelay)
-					logPrefixed(LogPrefixRevProxy, " %s%s 429 rate limited, backoff %v (attempt %d/%d on server[%d])",
-						relayTag(requestData.Ip, coin, requestData.Method), serverTag(server.id),
-						delay, rateLimitRetries, maxRetries, server.id)
-					time.Sleep(delay)
-					// Retry the SAME server on the next iteration
-					reuseServerID = server.id
-					continue
-				}
-				// Exhausted 429 retries on this server — exclude it from next pick
-				logPrefixed(LogPrefixRevProxy, " %s%s 429 retries exhausted on server[%d], trying another server",
-					relayTag(requestData.Ip, coin, requestData.Method), serverTag(server.id), server.id)
-				excludeServerID = server.id // don't pick this server again
-				rateLimitRetries = 0
-				rateLimitServerID = 0
-				continue
-			}
-
-			// --- Other 4xx: stop immediately (client error) ---
-			if strings.Contains(err.Error(), " status: 4") {
-				logRelayError(relayTag(requestData.Ip, coin, requestData.Method),
-					"handleOriginServerResponse", server.id, fmt.Errorf("attempt %d/%d (4xx, stopping retries): %w", i+1, maxRetries, err))
-				return nil, err
-			}
-
-			// --- 5xx / network errors: retry with a different server ---
-			logRelayError(relayTag(requestData.Ip, coin, requestData.Method),
-				"handleOriginServerResponse", server.id, fmt.Errorf("attempt %d/%d: %w", i+1, maxRetries, err))
-			continue
-		}
-
-		// Success — reset 429 backoff state
-		rateLimitRetries = 0
-		rateLimitServerID = 0
-
-		if err := WriteJSONResponse(rw, resp); err != nil {
-			return nil, fmt.Errorf("failed to write response: %v", err)
-		}
-		return &server, nil
-	}
-
-	// All retries exhausted
-	tag := relayTag(requestData.Ip, coin, requestData.Method)
-	if permanentStop {
-		return nil, fmt.Errorf("failed after %d/%d attempt(s) for coin %s: %w", actualAttempts, maxRetries, coin, lastError)
-	}
-	if lastError != nil {
-		logPrefixed(LogPrefixRevProxy, " %s%s ALL RETRIES EXHAUSTED %d/%d, lastErr: %v", tag, serverTag(-1), actualAttempts, maxRetries, lastError)
-		return nil, fmt.Errorf("failed after %d/%d attempt(s) for coin %s: %w", actualAttempts, maxRetries, coin, lastError)
-	}
-	logPrefixed(LogPrefixRevProxy, " %s%s ALL RETRIES EXHAUSTED %d/%d (no last error captured)", tag, serverTag(-1), actualAttempts, maxRetries)
-	return nil, fmt.Errorf("failed after %d/%d attempt(s) for coin %s", actualAttempts, maxRetries, coin)
 }
 
 // parseRetryAfterHeader parses a Retry-After header value.
@@ -486,6 +291,13 @@ func updateRequestHeaders(req *http.Request, server *Server, requestData Request
 	req.RequestURI = ""
 	req.Header.Set(HeaderAcceptEncoding, ContentEncodingGzip)
 
+	// A non-exr legacy backend expects the original JSON-RPC body. The
+	// inbound body was consumed by extractRequestData, so replay the saved
+	// bytes on every attempt instead of reading an exhausted reader.
+	if !server.exr && len(requestData.RawBody) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(requestData.RawBody))
+	}
+
 	if req.Body != nil {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -517,29 +329,6 @@ func handleOriginServerResponse(req *http.Request, server *Server) (*fastjson.Va
 	}
 
 	return orgResponse, nil
-}
-
-// anyAdapterServer returns the adapter backend that serves the coin, when one
-// is configured. A current service node answers the legacy vocabulary through
-// translation, so the request never reaches the legacy relay path.
-func anyAdapterServer(servers *Servers, coin string) (*Server, bool) {
-	locks.servers.RLock()
-	defer locks.servers.RUnlock()
-
-	for _, server := range servers.Slice {
-		if !server.adapter {
-			continue
-		}
-		for _, served := range server.coins {
-			if served == coin {
-				return server, true
-			}
-		}
-		if _, ok := server.coinsMap[coin]; ok {
-			return server, true
-		}
-	}
-	return nil, false
 }
 
 // extractCoin extracts the coin parameter from the request.
@@ -604,6 +393,7 @@ func extractRequestData(req *http.Request) (RequestData, error) {
 		if err := json.Unmarshal(buf, &requestData); err != nil {
 			return RequestData{}, fmt.Errorf("failed to parse request JSON: %w", err)
 		}
+		requestData.RawBody = buf
 		requestData.Path = req.URL.Path
 
 		// Extract and validate IP for POST requests
@@ -623,17 +413,6 @@ func extractRequestData(req *http.Request) (RequestData, error) {
 	}
 
 	return requestData, nil
-}
-
-// isCachedEndpoint checks if the path is a cached endpoint that doesn't need full validation
-func isCachedEndpoint(path string) bool {
-	cachedEndpoints := []string{"/servers", "/heights", "/fees", "/ping"}
-	for _, endpoint := range cachedEndpoints {
-		if path == endpoint {
-			return true
-		}
-	}
-	return false
 }
 
 // extractAndValidateIP extracts and validates the client IP from the request.
@@ -660,42 +439,6 @@ func extractAndValidateIP(req *http.Request) (string, error) {
 	return ip, nil
 }
 
-// extractMethodParamsIp extracts the method, parameters, and client IP from the request.
-// This function is kept for backward compatibility but now delegated to extractRequestData.
-func extractMethodParamsIp(rdr io.Reader, req *http.Request) (RequestData, error) {
-	var requestData RequestData
-	var ip string
-	var err error
-
-	reqClientIP := req.Header.Get(HeaderXForwardedFor)
-	if reqClientIP != "" {
-		ips := strings.Split(reqClientIP, ",")
-		ip = strings.TrimSpace(ips[0])
-	} else {
-		ip, _, err = net.SplitHostPort(req.RemoteAddr)
-		if err != nil {
-			return RequestData{}, fmt.Errorf("failed to extract client IP: %w", err)
-		}
-	}
-
-	switch req.Method {
-	case http.MethodGet:
-		method := req.URL.Path[1:]
-		params := []interface{}{}
-		return RequestData{Method: method, Params: params, Ip: ip}, nil
-	case http.MethodPost:
-		err := json.NewDecoder(rdr).Decode(&requestData)
-		if err != nil {
-			return RequestData{}, fmt.Errorf("failed to parse request JSON: %w", err)
-		}
-		requestData.Ip = ip
-		return requestData, nil
-	}
-
-	requestData.Path = req.URL.Path
-	return RequestData{}, fmt.Errorf("unsupported HTTP method: %s", req.Method)
-}
-
 // transformRequestToEXRSyntax transforms the request to EXR syntax.
 func transformRequestToEXRSyntax(req *http.Request, serverURL string, requestData RequestData) (*http.Request, error) {
 	exrURL := serverURL + "/xrs/" + requestData.Method
@@ -714,6 +457,19 @@ func transformRequestToEXRSyntax(req *http.Request, serverURL string, requestDat
 	return req, nil
 }
 
+// checkBackendResponse classifies a non-200 backend response for both the
+// legacy and adapter relay paths. It closes the body so callers can return
+// immediately without leaking the connection.
+func checkBackendResponse(resp *http.Response, serverID int, operation string) error {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		retryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"))
+		_ = resp.Body.Close()
+		return NewRateLimitError(serverID, retryAfter, fmt.Errorf("%s: 429 Too Many Requests", operation))
+	}
+	_ = resp.Body.Close()
+	return NewHTTPError(resp.StatusCode, operation, fmt.Errorf("unexpected status: %s", resp.Status))
+}
+
 // sendRequestToOriginServer sends the request to the origin server.
 // serverID is passed through so that 429 responses can be wrapped in a
 // RateLimitError carrying the Retry-After duration.
@@ -726,13 +482,8 @@ func sendRequestToOriginServer(req *http.Request, serverID int) (*http.Response,
 	resp, err := client.Do(req)
 	if err != nil {
 		// Provide more specific error messages based on the error type
-		if netErr, ok := err.(net.Error); ok {
-			if netErr.Timeout() {
-				return nil, fmt.Errorf("request timeout: %w", err)
-			}
-			if netErr.Temporary() {
-				return nil, fmt.Errorf("temporary network error: %w", err)
-			}
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			return nil, fmt.Errorf("request timeout: %w", err)
 		}
 
 		// Handle connection errors
@@ -750,12 +501,7 @@ func sendRequestToOriginServer(req *http.Request, serverID int) (*http.Response,
 	}
 
 	if resp.StatusCode != HTTPStatusOK {
-		if resp.StatusCode == http.StatusTooManyRequests {
-			retryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"))
-			resp.Body.Close()
-			return nil, NewRateLimitError(serverID, retryAfter, fmt.Errorf("429 Too Many Requests"))
-		}
-		return nil, fmt.Errorf("unexpected server response status: %s", resp.Status)
+		return nil, checkBackendResponse(resp, serverID, "origin response")
 	}
 
 	return resp, nil

@@ -118,7 +118,7 @@ func TestReverseProxy_BackendRouting(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("TEST_UNIT: Backend received %s from serverID=1", r.URL.Path)
 		if strings.HasSuffix(r.URL.Path, "getblockcount") {
-			fmt.Fprint(w, `{"result":800000}`)
+			_, _ = fmt.Fprint(w, `{"result":800000}`)
 		}
 	}))
 	defer backend.Close()
@@ -175,7 +175,7 @@ func TestReverseProxy_BackendRetry(t *testing.T) {
 				http.Error(w, ErrorMessageServerError, http.StatusInternalServerError)
 				return
 			}
-			fmt.Fprint(w, `{"result":"success"}`)
+			_, _ = fmt.Fprint(w, `{"result":"success"}`)
 			return
 		}
 
@@ -184,7 +184,7 @@ func TestReverseProxy_BackendRetry(t *testing.T) {
 			http.Error(w, ErrorMessageServerError, http.StatusInternalServerError)
 			return
 		}
-		fmt.Fprint(w, `{"result":"success"}`)
+		_, _ = fmt.Fprint(w, `{"result":"success"}`)
 	}))
 	defer backend.Close()
 
@@ -292,7 +292,7 @@ func TestReverseProxy_CoinNotFound_NoRetry(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attemptCount++
 		log.Printf("TEST_UNIT: Backend received request %d for path %s", attemptCount, r.URL.Path)
-		fmt.Fprint(w, `{"result":"success"}`)
+		_, _ = fmt.Fprint(w, `{"result":"success"}`)
 	}))
 	defer backend.Close()
 
@@ -656,7 +656,7 @@ func TestSendRequestToOriginServer_429ReturnsRateLimitError(t *testing.T) {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "5")
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":"rate limit"}`)
+			_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 		}))
 		defer backend.Close()
 
@@ -680,7 +680,7 @@ func TestSendRequestToOriginServer_429ReturnsRateLimitError(t *testing.T) {
 	t.Run("429 without Retry-After header falls back to base delay", func(t *testing.T) {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":"rate limit"}`)
+			_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 		}))
 		defer backend.Close()
 
@@ -705,7 +705,7 @@ func TestSendRequestToOriginServer_429ReturnsRateLimitError(t *testing.T) {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "abc")
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":"rate limit"}`)
+			_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 		}))
 		defer backend.Close()
 
@@ -757,14 +757,14 @@ func TestRetryWithRandomValidServer_429BackoffRetriesSameServer(t *testing.T) {
 		callCount1++
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limit"}`)
+		_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 	}))
 	defer backend429.Close()
 
 	// Backend that always returns 200 (simulates healthy server)
 	backendOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount2++
-		fmt.Fprint(w, `{"result":"ok"}`)
+		_, _ = fmt.Fprint(w, `{"result":"ok"}`)
 	}))
 	defer backendOK.Close()
 
@@ -837,14 +837,14 @@ func TestRetryWithRandomValidServer_429ExhaustedFallsThrough(t *testing.T) {
 		callCount1++
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limit"}`)
+		_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 	}))
 	defer backend429.Close()
 
 	// Backend that always returns 200 — server[2] is healthy
 	backendOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount2++
-		fmt.Fprint(w, `{"result":"ok"}`)
+		_, _ = fmt.Fprint(w, `{"result":"ok"}`)
 	}))
 	defer backendOK.Close()
 
@@ -904,7 +904,7 @@ func TestRetryWithRandomValidServer_SingleServer429Exhausted(t *testing.T) {
 		callCount++
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limit"}`)
+		_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 	}))
 	defer backend429.Close()
 
@@ -962,10 +962,10 @@ func TestReverseProxy_429EndToEnd(t *testing.T) {
 			if callCount == 1 {
 				w.Header().Set("Retry-After", "0")
 				w.WriteHeader(http.StatusTooManyRequests)
-				fmt.Fprint(w, `{"error":"rate limit"}`)
+				_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 				return
 			}
-			fmt.Fprint(w, `{"result":"ok"}`)
+			_, _ = fmt.Fprint(w, `{"result":"ok"}`)
 			return
 		}
 
@@ -973,10 +973,10 @@ func TestReverseProxy_429EndToEnd(t *testing.T) {
 		if callCount == 1 {
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":"rate limit"}`)
+			_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 			return
 		}
-		fmt.Fprint(w, `{"result":"ok"}`)
+		_, _ = fmt.Fprint(w, `{"result":"ok"}`)
 	}))
 	defer backend.Close()
 
@@ -1026,7 +1026,7 @@ func TestHandleOriginServerResponse_NoProactiveLimiter(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"result":"test"}`)
+		_, _ = fmt.Fprint(w, `{"result":"test"}`)
 	}))
 	defer backend.Close()
 
@@ -1063,14 +1063,14 @@ func TestRetryWithRandomValidServer_TwoServersBoth429(t *testing.T) {
 		callCount1++
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limit"}`)
+		_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 	}))
 	defer backend1.Close()
 
 	// server[2] always 200
 	backend2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount2++
-		fmt.Fprint(w, `{"result":"ok"}`)
+		_, _ = fmt.Fprint(w, `{"result":"ok"}`)
 	}))
 	defer backend2.Close()
 
@@ -1138,7 +1138,7 @@ func TestRetryWithRandomValidServer_SingleServerLongerBackoff(t *testing.T) {
 		callCount++
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limit"}`)
+		_, _ = fmt.Fprint(w, `{"error":"rate limit"}`)
 	}))
 	defer backend429.Close()
 

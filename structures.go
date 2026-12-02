@@ -50,11 +50,12 @@ type BlockCache struct {
 }
 
 type RequestData struct {
-	Method string        `json:"method"`
-	Params []interface{} `json:"params"`
-	Ip     string        `json:"-"`
-	Path   string        `json:"-"`
-	Coin   string        `json:"-"`
+	Method  string        `json:"method"`
+	Params  []interface{} `json:"params"`
+	Ip      string        `json:"-"`
+	Path    string        `json:"-"`
+	Coin    string        `json:"-"`
+	RawBody []byte        `json:"-"` // original POST body, replayed on legacy retries
 }
 
 type CoinData struct {
@@ -85,10 +86,8 @@ type JsonElement struct {
 type LockManager struct {
 	servers   sync.RWMutex // Protects servers.Slice and server data
 	consensus sync.RWMutex // Protects GlobalHeights, GlobalFees, GlobalCoinServerIDs
-	rateLimit sync.RWMutex // Change from sync.Mutex for better concurrency
 	config    sync.RWMutex // Protects config updates
 	urlToID   sync.RWMutex // Protects servers.urlToID map
-	visitors  sync.RWMutex // Add dedicated visitor lock (for future enhancements)
 }
 
 var locks = &LockManager{}
